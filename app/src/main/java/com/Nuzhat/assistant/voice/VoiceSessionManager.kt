@@ -3,6 +3,7 @@ package com.Nuzhat.assistant.voice
 import android.content.Context
 import android.util.Log
 import com.Nuzhat.assistant.action.ActionExecutor
+import com.Nuzhat.assistant.action.InstalledAppLabelCache
 import com.Nuzhat.assistant.data.AssistantBrand
 import com.Nuzhat.assistant.data.PersonalityRepository
 import com.Nuzhat.assistant.ui.orb.NovaOrbState
@@ -345,7 +346,4 @@ private object NovaName {
             .ifBlank { AssistantBrand.NAME }
 }
 
-/** Prewarm hook (real scan lives in Part 07). */
-object InstalledAppLabelCache {
-    fun prewarm(@Suppress("UNUSED_PARAMETER") context: Context) { /* Part 07 */ }
-}
+
