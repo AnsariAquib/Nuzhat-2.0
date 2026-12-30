@@ -3,25 +3,22 @@ package com.Nuzhat.assistant
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import com.Nuzhat.assistant.data.NovaAppState
+import com.Nuzhat.assistant.ui.NovaApp
+import com.Nuzhat.assistant.ui.theme.NovaTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
-            MaterialTheme {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(text = "Nuzhat")
-                }
+            val context = LocalContext.current
+            val appState = remember { NovaAppState(context) }
+            NovaTheme(mode = appState.themeMode, reducedMotion = appState.reducedMotion) {
+                NovaApp(appState)
             }
         }
     }
