@@ -70,6 +70,11 @@ class GeminiLiveClient(
 
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var setupComplete = false
+    /** Barge-in: set when the local turn is aborted — model audio is dropped until the server acks. */
+    @Volatile private var turnAborted = false
+    @Volatile private var turnAbortedAt = 0L
+    /** Abort window: if the server never acks, resume audio on the next reply anyway. */
+    private val TURN_ABORT_TIMEOUT_MS = 1_500L
     private val dedup = ToolCallDeduplicator()
 
     val isConnected: Boolean get() = webSocket != null
@@ -77,6 +82,7 @@ class GeminiLiveClient(
     fun connect(systemInstruction: String, voiceName: String = "Aoede") {
         dedup.clear()
         setupComplete = false
+        turnAborted = false
         val request = Request.Builder().url(wsUrl(apiKey)).build()
         webSocket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -180,6 +186,17 @@ class GeminiLiveClient(
         try { ws.send(msg.toString()) } catch (_: Exception) {}
     }
 
+    /**
+     * Barge-in / interruption: abort the current model turn. From here on, incoming
+     * TTS frames are dropped locally until the server confirms with `interrupted`
+     * or `turnComplete`. Mic audio keeps streaming — that is what makes the server
+     * stop generating (the Live API's own barge-in signal).
+     */
+    fun interrupt() {
+        turnAborted = true
+        turnAbortedAt = System.currentTimeMillis()
+    }
+
     fun disconnect() {
         val ws = webSocket
         webSocket = null
@@ -227,9 +244,14 @@ class GeminiLiveClient(
 
         val sc = root.optJSONObject("serverContent") ?: return
 
+        // Auto-recover: a missed ack must never swallow the next reply's audio.
+        if (turnAborted && System.currentTimeMillis() - turnAbortedAt > TURN_ABORT_TIMEOUT_MS) {
+            turnAborted = false
+        }
+
         // Model turn (audio + maybe text parts).
         val modelTurn = sc.optJSONObject("modelTurn")
-        if (modelTurn != null) {
+        if (modelTurn != null && !turnAborted) {
             val parts = modelTurn.optJSONArray("parts") ?: JSONArray()
             for (i in 0 until parts.length()) {
                 val part = parts.optJSONObject(i) ?: continue
@@ -259,9 +281,11 @@ class GeminiLiveClient(
 
         // Control flags.
         if (sc.optBoolean("interrupted", false)) {
+            turnAborted = false // server acked the barge-in
             listener.onInterrupted()
         }
         if (sc.optBoolean("turnComplete", false)) {
+            turnAborted = false
             listener.onTurnComplete()
         }
 

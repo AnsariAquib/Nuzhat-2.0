@@ -32,6 +32,9 @@ class LiveAudioIO(
         private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
         // 32ms chunks @16kHz/16bit mono = lower uplink latency.
         private const val CHUNK_BYTES = 1024
+        // TTS is written in 20ms slices (@24kHz/16bit mono) so a barge-in flush
+        // interrupts within ~20ms instead of waiting out a whole sentence buffer.
+        private const val PLAY_SLICE_BYTES = 960
     }
 
     @Volatile private var running = false
@@ -46,9 +49,13 @@ class LiveAudioIO(
     @Volatile private var volume: Float = 1.0f
 
     // Playback runs off the WebSocket thread so AudioTrack.write never blocks message handling.
-    private val playQueue = LinkedBlockingQueue<ByteArray>(200)
+    // Small queue (~1s of audio): barge-in clears it instantly, keeping stop/restart lag low.
+    private val playQueue = LinkedBlockingQueue<ByteArray>(32)
     private val playbackRunning = AtomicBoolean(false)
     private var playbackThread: Thread? = null
+    // Bumped on every flush; a playback slice stops as soon as the generation moves on,
+    // so stale TTS frames never reach the speaker after an interruption.
+    @Volatile private var playGeneration = 0
 
     fun setVolume(value: Float) {
         volume = value.coerceIn(0f, 1f)
@@ -136,8 +143,19 @@ class LiveAudioIO(
             while (playbackRunning.get()) {
                 val chunk = try { playQueue.poll(200, TimeUnit.MILLISECONDS) } catch (_: Exception) { null }
                 if (chunk == null) continue
+                val gen = playGeneration
                 val track = ensureTrack() ?: continue
-                try { track.write(chunk, 0, chunk.size) } catch (_: Exception) {}
+                // Short-sentence chunking: consume in 20ms slices so stop/restart is near-instant.
+                var offset = 0
+                while (offset < chunk.size && playbackRunning.get() && gen == playGeneration) {
+                    val end = minOf(offset + PLAY_SLICE_BYTES, chunk.size)
+                    try {
+                        track.write(chunk, offset, end - offset)
+                    } catch (_: Exception) {
+                        break
+                    }
+                    offset = end
+                }
             }
         }, "nuzhat-play").also { it.isDaemon = true; it.start() }
     }
@@ -153,8 +171,9 @@ class LiveAudioIO(
         return rms(bytes)
     }
 
-    /** Barge-in: drop queued audio so the user can interrupt. */
+    /** Barge-in: stop TTS instantly — drop the pending queue and the AudioTrack buffer. */
     fun flushPlayback() {
+        playGeneration += 1
         playQueue.clear()
         val track = audioTrack ?: return
         try {
@@ -163,6 +182,9 @@ class LiveAudioIO(
             track.play()
         } catch (_: Exception) {}
     }
+
+    /** True when the device provided an Acoustic Echo Canceler (VAD threshold depends on it). */
+    val hasEchoCanceller: Boolean get() = aec != null
 
     fun stopMic() {
         running = false

@@ -32,6 +32,8 @@ object VoiceSessionManager {
     private const val MAX_RECONNECTS = 5
     private const val RECONNECT_DELAY_MS = 1200L
     private const val PLAYBACK_SILENCE_END_MS = 300L
+    /** Safety valve: the drop-model-audio flag clears itself if the server never acks. */
+    private const val BARGE_IN_RESET_MS = 1_500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connectMutex = Mutex()
@@ -65,7 +67,13 @@ object VoiceSessionManager {
 
     private var reconnectJob: Job? = null
     private var playbackEndJob: Job? = null
+    private var bargeInResetJob: Job? = null
     private var reconnectCount = 0
+    // Barge-in VAD — only ever touched on the mic capture thread.
+    private val vad = BargeInVad.default()
+    @Volatile private var bargeInTriggered = false
+    /** True between a local barge-in and the server's interrupted/turnComplete ack. */
+    @Volatile private var droppingModelAudio = false
     // Live model fallback: index into GeminiLiveClient.MODEL_CANDIDATES (sticky once connected).
     private var modelIndex = 0
     @Volatile private var setupDone = false
@@ -84,10 +92,11 @@ object VoiceSessionManager {
         memory.clear()
         VoiceLatencyTracker.reset()
         EchoGuard.reset()
+        resetBargeIn()
         stopAudioInternal()
         audio = LiveAudioIO(
             onMicChunk = { chunk -> forwardMic(chunk) },
-            onMicAmplitude = { amp -> if (!_muted.value && !EchoGuard.isMicMuted()) _amplitude.value = amp }
+            onMicAmplitude = { amp -> if (!_muted.value && !EchoGuard.isAssistantSpeaking()) _amplitude.value = amp }
         )
         // Prewarm app cache (real impl in Part 07) - fire and forget.
         scope.launch { runCatching { InstalledAppLabelCache.prewarm(ctx) } }
@@ -99,6 +108,7 @@ object VoiceSessionManager {
         sessionEpoch.incrementAndGet()
         reconnectJob?.cancel(); reconnectJob = null
         playbackEndJob?.cancel(); playbackEndJob = null
+        resetBargeIn()
         client?.disconnect(); client = null
         stopAudioInternal()
         EchoGuard.reset()
@@ -135,6 +145,7 @@ object VoiceSessionManager {
             client?.disconnect(); client = null
             micStarted = false
             setupDone = false
+            resetBargeIn()
             _state.value = NovaOrbState.CONNECTING
             _statusText.value = if (isResuming) "Reconnecting..." else "Connecting..."
 
@@ -175,6 +186,8 @@ object VoiceSessionManager {
 
                 override fun onAudioChunk(pcm: ByteArray) {
                     if (epoch != sessionEpoch.get()) return
+                    // Locally aborted turn: swallow the in-flight TTS frames.
+                    if (droppingModelAudio) return
                     onPlaybackChunk(pcm)
                 }
 
@@ -197,11 +210,13 @@ object VoiceSessionManager {
 
                 override fun onTurnComplete() {
                     if (epoch != sessionEpoch.get()) return
+                    clearModelAudioDrop()
                     endPlaybackTurn()
                 }
 
                 override fun onInterrupted() {
                     if (epoch != sessionEpoch.get()) return
+                    clearModelAudioDrop()
                     audio?.flushPlayback()
                     endPlaybackTurn()
                 }
@@ -254,8 +269,72 @@ object VoiceSessionManager {
     private fun forwardMic(chunk: ByteArray) {
         if (!_isActive.value) return
         if (_muted.value) return
-        if (EchoGuard.isMicMuted()) return
+        // Barge-in: watch the mic for user speech while the assistant is talking.
+        runBargeInVad(chunk)
         try { client?.sendAudio(chunk) } catch (_: Exception) {}
+    }
+
+    // ------------------------------------------------------------------
+    // Barge-in / interruption
+    // ------------------------------------------------------------------
+
+    /**
+     * Client-side VAD on the mic stream while TTS is playing. Sustained voiced
+     * audio (~180ms, inside the 150-250ms window) means the user is talking over
+     * the assistant — abort the reply immediately. Runs on the mic capture thread.
+     */
+    private fun runBargeInVad(chunk: ByteArray) {
+        if (droppingModelAudio) {
+            vad.reset()
+            return
+        }
+        val speaking = EchoGuard.isAssistantSpeaking()
+        val hasAec = audio?.hasEchoCanceller == true
+        if (vad.onChunk(vad.rms(chunk), System.currentTimeMillis(), speaking, hasAec)) {
+            triggerBargeIn()
+        }
+    }
+
+    /**
+     * Abort the current reply: flush TTS + pending queue, drop in-flight model
+     * audio, signal the server, and switch straight back to LISTENING.
+     */
+    private fun triggerBargeIn() {
+        if (bargeInTriggered) return
+        bargeInTriggered = true
+        Log.i(TAG, "barge-in: user spoke over TTS, aborting reply")
+
+        // 1) Flag first so no in-flight frame can restart playback...
+        droppingModelAudio = true
+        bargeInResetJob?.cancel()
+        bargeInResetJob = scope.launch {
+            delay(BARGE_IN_RESET_MS)
+            droppingModelAudio = false // safety valve if the server never acks
+        }
+
+        // 2) ...then stop the speaker instantly (pending queue + AudioTrack buffer).
+        audio?.flushPlayback()
+
+        // 3) Tell the server the turn was interrupted (Live API barge-in signal).
+        runCatching { client?.interrupt() }
+
+        // 4) Re-arm: end playback bookkeeping -> LISTENING (existing path).
+        endPlaybackTurn()
+    }
+
+    /** Clears barge-in flags (start / stop / reconnect). */
+    private fun resetBargeIn() {
+        bargeInResetJob?.cancel(); bargeInResetJob = null
+        droppingModelAudio = false
+        bargeInTriggered = false
+        vad.reset()
+    }
+
+    /** Clears the model-audio drop flag once the server confirms the turn ended. */
+    private fun clearModelAudioDrop() {
+        if (!droppingModelAudio) return
+        bargeInResetJob?.cancel(); bargeInResetJob = null
+        droppingModelAudio = false
     }
 
     private fun onPlaybackChunk(pcm: ByteArray) {
@@ -279,6 +358,7 @@ object VoiceSessionManager {
         if (_state.value == NovaOrbState.SPEAKING || _state.value == NovaOrbState.THINKING) {
             playbackEndJob?.cancel(); playbackEndJob = null
             EchoGuard.notifyPlaybackStopped()
+            bargeInTriggered = false // ready for the next turn's barge-in
             if (_isActive.value) {
                 _state.value = NovaOrbState.LISTENING
                 _statusText.value = "Listening..."

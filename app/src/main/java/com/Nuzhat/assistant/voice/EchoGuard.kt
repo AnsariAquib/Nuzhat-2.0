@@ -6,12 +6,13 @@ import android.util.Log
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Mutes the mic while the assistant's own audio is playing so the loudspeaker does not
- * feed back into the model (which would make Nuzhat talk to herself).
+ * Tracks the "assistant is speaking" window (playback counter + a short echo tail).
  *
- * A playback counter handles overlapping chunks; the mic re-opens only after the counter
- * returns to zero AND a short echo tail has elapsed. A watchdog force-unmutes if a stop
- * signal is ever missed.
+ * The mic keeps streaming to the server during this window: AEC/NS/AGC on the capture
+ * path stop the speaker feed from reaching the model, so the barge-in VAD inside
+ * [VoiceSessionManager] can hear the user over the assistant's own voice.
+ * [isAssistantSpeaking] arms that VAD and gates the local amplitude display.
+ * A watchdog force-clears the window if a stop signal is ever missed.
  */
 object EchoGuard {
 
@@ -22,25 +23,25 @@ object EchoGuard {
 
     private val handler = Handler(Looper.getMainLooper())
     private val activePlays = AtomicInteger(0)
-    @Volatile private var muted: Boolean = false
+    @Volatile private var speaking: Boolean = false
 
     private val unmuteRunnable = Runnable {
         if (activePlays.get() == 0) {
-            muted = false
+            speaking = false
         }
     }
 
     private val watchdogRunnable = Runnable {
-        if (muted) {
-            Log.w(TAG, "watchdog force-unmuted (missed stop)")
+        if (speaking) {
+            Log.w(TAG, "watchdog force-stopped (missed stop)")
             activePlays.set(0)
-            muted = false
+            speaking = false
         }
     }
 
     fun notifyPlaybackStarted() {
         val now = activePlays.incrementAndGet()
-        muted = true
+        speaking = true
         handler.removeCallbacks(unmuteRunnable)
         handler.removeCallbacks(watchdogRunnable)
         handler.postDelayed(watchdogRunnable, WATCHDOG_MS)
@@ -59,7 +60,8 @@ object EchoGuard {
         }
     }
 
-    fun isMicMuted(): Boolean = muted
+    /** True while TTS is playing (plus the short echo tail) — i.e. the barge-in VAD window. */
+    fun isAssistantSpeaking(): Boolean = speaking
 
     /** For tests: report the current playback counter. */
     internal fun activeCount(): Int = activePlays.get()
@@ -68,6 +70,6 @@ object EchoGuard {
         handler.removeCallbacks(unmuteRunnable)
         handler.removeCallbacks(watchdogRunnable)
         activePlays.set(0)
-        muted = false
+        speaking = false
     }
 }
