@@ -2,14 +2,30 @@ package com.Nuzhat.assistant.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import android.content.Context
+import android.os.BatteryManager
+import android.widget.Toast
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,19 +36,31 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +76,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,10 +104,14 @@ import com.Nuzhat.assistant.voice.ChatPromptBuilder
 import com.Nuzhat.assistant.voice.ChatReplyResult
 import com.Nuzhat.assistant.voice.ChatTurn
 import com.Nuzhat.assistant.voice.GeminiTextClient
+import com.Nuzhat.assistant.voice.NuzhatToolCatalog
 import com.Nuzhat.assistant.voice.VoiceForegroundService
 import com.Nuzhat.assistant.voice.VoiceSessionManager
 import com.Nuzhat.assistant.ui.orb.NovaOrbState
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun NovaApp(appState: NovaAppState) {
@@ -122,20 +157,46 @@ private fun BottomBar(nav: NavHostController, current: String?, name: String) {
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            NavItem("Home", Icons.Filled.Home, current == NavRoutes.HOME) { nav.navigate(NavRoutes.HOME) { launchSingleTop = true; popUpTo(NavRoutes.HOME) { inclusive = false } } }
-            NavItem("Chat", Icons.Filled.ChatBubble, current == NavRoutes.CHAT) { nav.navigate(NavRoutes.CHAT) { launchSingleTop = true } }
-            // Centre talk orb
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { nav.navigate(NavRoutes.VOICE) { launchSingleTop = true } }) {
+            NavItem("Home", Icons.Filled.Home, current == NavRoutes.HOME) {
+                nav.navigate(NavRoutes.HOME) { launchSingleTop = true; popUpTo(NavRoutes.HOME) { inclusive = false } }
+            }
+            NavItem("History", Icons.Filled.History, current == NavRoutes.HISTORY) {
+                nav.navigate(NavRoutes.HISTORY) { launchSingleTop = true }
+            }
+
+            // Centre talk mic: glowing, softly pulsing.
+            val pulse by rememberInfiniteTransition(label = "micPulse").animateFloat(
+                initialValue = 0.94f,
+                targetValue = 1.06f,
+                animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Reverse),
+                label = "micPulseValue"
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.clickable { nav.navigate(NavRoutes.VOICE) { launchSingleTop = true } }
+            ) {
                 Box(
-                    modifier = Modifier.size(58.dp).clip(CircleShape).background(Brush.radialGradient(listOf(c.accent, c.accentSecondary))),
+                    modifier = Modifier
+                        .size(58.dp)
+                        .graphicsLayer { scaleX = pulse; scaleY = pulse }
+                        .clip(CircleShape)
+                        .background(Brush.radialGradient(listOf(c.accent, c.accentSecondary)))
+                        .border(2.dp, Brush.linearGradient(listOf(c.lagoon, c.lotus)), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Filled.Mic, contentDescription = "Talk to $name", tint = c.onAccent, modifier = Modifier.size(28.dp))
                 }
+                Spacer(Modifier.height(4.dp))
                 Text("Talk", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
-            NavItem("History", Icons.Filled.History, current == NavRoutes.HISTORY) { nav.navigate(NavRoutes.HISTORY) { launchSingleTop = true } }
-            NavItem("Settings", Icons.Filled.Settings, current == NavRoutes.SETTINGS) { nav.navigate(NavRoutes.SETTINGS) { launchSingleTop = true } }
+
+            NavItem("Chat", Icons.Filled.ChatBubble, current == NavRoutes.CHAT) {
+                nav.navigate(NavRoutes.CHAT) { launchSingleTop = true }
+            }
+            // Profile in the reference design opens the existing profile/settings screen.
+            NavItem("Profile", Icons.Filled.Person, current == NavRoutes.SETTINGS) {
+                nav.navigate(NavRoutes.SETTINGS) { launchSingleTop = true }
+            }
         }
     }
 }
@@ -143,10 +204,28 @@ private fun BottomBar(nav: NavHostController, current: String?, name: String) {
 @Composable
 private fun NavItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, onClick: () -> Unit) {
     val c = NovaThemeTokens.colors
-    val tint = if (selected) c.accent else c.textSecondary
+    val tint = if (selected) c.onAccent else c.textSecondary
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable(onClick = onClick).padding(6.dp)) {
-        Icon(icon, contentDescription = label, tint = tint)
-        Text(label, color = tint, fontSize = 11.sp)
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (selected) Brush.horizontalGradient(listOf(c.accent, c.accentSecondary))
+                    else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
+                    RoundedCornerShape(12.dp)
+                )
+                .padding(horizontal = 14.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = tint)
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            label,
+            color = if (selected) c.accent else c.textSecondary,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 
@@ -156,43 +235,190 @@ fun HomeScreen(appState: NovaAppState, nav: NavHostController) {
     val ctx = LocalContext.current
     val state by VoiceSessionManager.state.collectAsState()
     val amp by VoiceSessionManager.amplitude.collectAsState()
-    val greeting = remember { greetingForHour() }
     val name = appState.assistantName.ifBlank { AssistantBrand.NAME }
+    val userName = appState.userName.ifBlank { "friend" }
+    var showTools by remember { mutableStateOf(false) }
+
+    fun go(route: String) = nav.navigate(route) { launchSingleTop = true }
+    val notAvailable = {
+        Toast.makeText(ctx, "Not available yet in Nuzhat 2.0", Toast.LENGTH_SHORT).show()
+    }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Spacer(Modifier.height(20.dp))
-        Text("$greeting,", color = c.textSecondary, fontSize = 16.sp)
-        Text(name, color = c.textPrimary, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
-        Text(AssistantBrand.TAGLINE, color = c.textTertiary, fontSize = 13.sp)
-        Spacer(Modifier.height(28.dp))
-
-        NovaOrb(state = state, size = 240.dp, amplitude = amp, name = name)
-        Spacer(Modifier.height(10.dp))
-        Text("Tap me to talk", color = c.textSecondary, fontSize = 15.sp, fontStyle = FontStyle.Italic)
-
-        Spacer(Modifier.height(28.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            PillButton("Talk", primary = true) { nav.navigate(NavRoutes.VOICE) }
-            PillButton("Type", primary = false) { nav.navigate(NavRoutes.CHAT) }
+        // ---- Header: logo, name, tagline, settings ----
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(Brush.radialGradient(listOf(c.surfaceRaised, c.surface)))
+                    .border(2.dp, Brush.linearGradient(listOf(c.lagoon, c.accentSecondary)), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.SmartToy, contentDescription = null, tint = c.lagoon, modifier = Modifier.size(30.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(name, color = c.textPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(AssistantBrand.TAGLINE, color = c.accent, fontSize = 12.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(c.surfaceGlass)
+                    .border(1.dp, c.surfaceBorder, CircleShape)
+                    .clickable { go(NavRoutes.SETTINGS) },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = c.textPrimary)
+            }
         }
 
-        Spacer(Modifier.height(28.dp))
-        Text("Try saying", color = c.textSecondary, fontSize = 13.sp, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(10.dp))
-        SuggestionCard("\"$name, YouTube kholo\"") { nav.navigate(NavRoutes.VOICE) }
-        SuggestionCard("\"$name, Mummy ko call karo\"") { nav.navigate(NavRoutes.VOICE) }
-        SuggestionCard("\"$name, ek cafe ki website banao\"") {
-            nav.navigate(NavRoutes.CHAT)
+        Spacer(Modifier.height(14.dp))
+
+        // ---- Hero: greeting bubble, powered badge, glowing avatar ----
+        Box(modifier = Modifier.fillMaxWidth().height(320.dp)) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 34.dp)
+                    .width(240.dp)
+                    .height(56.dp)
+                    .background(Brush.radialGradient(listOf(c.accent.copy(alpha = 0.55f), Color.Transparent)), CircleShape)
+            )
+            NovaOrb(
+                state = state,
+                size = 210.dp,
+                amplitude = amp,
+                name = name,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 44.dp)
+                    .clickable { go(NavRoutes.VOICE) }
+            )
+
+            val bubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 6.dp)
+                    .clip(bubbleShape)
+                    .border(1.5.dp, Brush.linearGradient(listOf(c.lagoon, c.accentSecondary)), bubbleShape)
+            ) {
+                Surface(color = c.surfaceGlass, shape = bubbleShape, tonalElevation = 0.dp) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("Hello $userName 👋", color = c.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Kya karna hai aaj?", color = c.lagoon, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            val badgeShape = RoundedCornerShape(14.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp)
+                    .clip(badgeShape)
+                    .border(1.dp, c.surfaceBorder, badgeShape)
+            ) {
+                Surface(color = c.surfaceGlass, shape = badgeShape, tonalElevation = 0.dp) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("Powered by", color = c.textSecondary, fontSize = 10.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = c.accentSecondary, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("AI", color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
 
-        Spacer(Modifier.height(18.dp))
-        val hasKey = ApiKeyStore.hasKey(ctx)
-        if (!hasKey) {
+        // ---- Main feature cards ----
+        Spacer(Modifier.height(14.dp))
+        val features = listOf(
+            FeatureItem("Chat with AI", Icons.Filled.ChatBubble, available = true) { go(NavRoutes.CHAT) },
+            FeatureItem("Create Image", Icons.Filled.Image, available = false, onClick = notAvailable),
+            FeatureItem("Voice Assistant", Icons.Filled.Mic, available = true) { go(NavRoutes.VOICE) },
+            FeatureItem("Translate", Icons.Filled.Translate, available = false, onClick = notAvailable),
+            FeatureItem("Get Tips", Icons.Filled.Lightbulb, available = false, onClick = notAvailable),
+            FeatureItem("More Tools", Icons.Filled.Apps, available = true) { showTools = true },
+        )
+        features.chunked(3).forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                row.forEach { item -> FeatureCard(item, Modifier.weight(1f)) }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+        // ---- Info cards: weather / date / battery ----
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            WeatherCard(Modifier.weight(1f), onClick = notAvailable)
+            DateCard(Modifier.weight(1f))
+            BatteryCard(Modifier.weight(1f))
+        }
+
+        // ---- Ask anything ----
+        Spacer(Modifier.height(14.dp))
+        val askInteraction = remember { MutableInteractionSource() }
+        val askPressed by askInteraction.collectIsPressedAsState()
+        val askScale by animateFloatAsState(if (askPressed) 0.98f else 1f, tween(140), label = "askScale")
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { scaleX = askScale; scaleY = askScale }
+                .clip(RoundedCornerShape(28.dp))
+                .background(Brush.horizontalGradient(listOf(c.surfaceGlass, c.surfaceRaised)))
+                .border(
+                    1.5.dp,
+                    Brush.linearGradient(listOf(c.lagoon.copy(alpha = 0.7f), c.accentSecondary.copy(alpha = 0.7f))),
+                    RoundedCornerShape(28.dp)
+                )
+                .clickable(interactionSource = askInteraction, indication = null) { go(NavRoutes.CHAT) }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = c.lagoon, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Ask anything...", color = c.textTertiary, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(c.accent, c.accentSecondary))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Ask", tint = c.onAccent, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        if (!ApiKeyStore.hasKey(ctx)) {
             InfoBanner("Add your Gemini API key in Settings to start talking.")
         }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (showTools) {
+        MoreToolsDialog(
+            onDismiss = { showTools = false },
+            onOpenVoice = { showTools = false; go(NavRoutes.VOICE) },
+            onOpenChat = { showTools = false; go(NavRoutes.CHAT) },
+        )
     }
 }
 
@@ -211,17 +437,226 @@ fun PillButton(text: String, primary: Boolean, onClick: () -> Unit) {
     ) { Text(text, color = fg, fontWeight = FontWeight.SemiBold) }
 }
 
+private data class FeatureItem(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val available: Boolean,
+    val onClick: () -> Unit,
+)
+
 @Composable
-private fun SuggestionCard(text: String, onClick: () -> Unit) {
+private fun FeatureCard(item: FeatureItem, modifier: Modifier = Modifier) {
     val c = NovaThemeTokens.colors
-    Surface(
-        color = c.surfaceGlass,
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp).clickable(onClick = onClick)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(140), label = "cardScale")
+    val edge = if (item.available) c.lagoon else c.textTertiary
+    val edge2 = if (item.available) c.accentSecondary else c.textTertiary
+    val edgeAlpha = if (item.available) 0.85f else 0.30f
+    val shape = RoundedCornerShape(20.dp)
+    val borderBrush = Brush.linearGradient(
+        listOf(edge.copy(alpha = edgeAlpha), edge2.copy(alpha = edgeAlpha))
+    )
+    Column(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        c.surfaceGlass,
+                        if (item.available) c.surface.copy(alpha = 0.55f) else c.surface.copy(alpha = 0.30f),
+                    )
+                )
+            )
+            .border(1.5.dp, borderBrush, shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = item.onClick)
+            .padding(horizontal = 6.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(text, color = c.textPrimary, fontSize = 14.sp, modifier = Modifier.padding(14.dp))
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            c.accent.copy(alpha = if (item.available) 0.30f else 0.10f),
+                            c.accentSecondary.copy(alpha = if (item.available) 0.30f else 0.10f),
+                        )
+                    )
+                )
+                .border(1.dp, borderBrush, RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                item.icon,
+                contentDescription = item.label,
+                tint = if (item.available) c.lagoon else c.textSecondary,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            item.label,
+            color = if (item.available) c.textPrimary else c.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            lineHeight = 16.sp
+        )
+        if (!item.available) {
+            Spacer(Modifier.height(3.dp))
+            Text("Soon", color = c.textTertiary, fontSize = 10.sp)
+        }
     }
+}
+
+@Composable
+private fun InfoShell(modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val c = NovaThemeTokens.colors
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(140), label = "infoScale")
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(c.surfaceGlass, c.surface.copy(alpha = 0.55f))))
+            .border(1.5.dp, Brush.linearGradient(listOf(c.lagoon.copy(alpha = 0.55f), c.accentSecondary.copy(alpha = 0.55f))), shape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(12.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun WeatherCard(modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val c = NovaThemeTokens.colors
+    InfoShell(modifier = modifier, onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Cloud, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("Weather", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Soon", color = c.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Not available yet", color = c.textTertiary, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun DateCard(modifier: Modifier = Modifier) {
+    val c = NovaThemeTokens.colors
+    val today = remember { Date() }
+    val dayNum = remember(today) { SimpleDateFormat("dd MMM", Locale.getDefault()).format(today) }
+    val dayName = remember(today) { SimpleDateFormat("EEE, yyyy", Locale.getDefault()).format(today) }
+    InfoShell(modifier = modifier, onClick = { }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("Date", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(dayNum, color = c.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(dayName, color = c.textTertiary, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun BatteryCard(modifier: Modifier = Modifier) {
+    val c = NovaThemeTokens.colors
+    val ctx = LocalContext.current
+    val bm = remember(ctx) { ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager }
+    var pct by remember { mutableStateOf(-1) }
+    var charging by remember { mutableStateOf(false) }
+    LaunchedEffect(bm) {
+        while (true) {
+            val raw = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            pct = if (raw in 0..100) raw else -1
+            charging = bm.isCharging
+            kotlinx.coroutines.delay(15_000L)
+        }
+    }
+    InfoShell(modifier = modifier, onClick = { }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, tint = c.success, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("Battery", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (pct in 0..100) "$pct%" else "--", color = c.textPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(34.dp)) {
+                    val stroke = 4.dp.toPx()
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.12f),
+                        startAngle = -90f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = Stroke(width = stroke, cap = StrokeCap.Round)
+                    )
+                    if (pct in 0..100) {
+                        drawArc(
+                            brush = Brush.sweepGradient(listOf(c.lagoon, c.accentSecondary)),
+                            startAngle = -90f,
+                            sweepAngle = 360f * pct / 100f,
+                            useCenter = false,
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            if (charging) "Charging ⚡" else if (pct in 0..100) "On battery" else "Unknown",
+            color = if (charging) c.success else c.textTertiary,
+            fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+private fun MoreToolsDialog(onDismiss: () -> Unit, onOpenVoice: () -> Unit, onOpenChat: () -> Unit) {
+    val c = NovaThemeTokens.colors
+    val tools = remember {
+        try {
+            val arr = NuzhatToolCatalog.declarations()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                o.optString("name") to o.optString("description")
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.surface,
+        titleContentColor = c.textPrimary,
+        title = { Text("More Tools", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(max = 320.dp)) {
+                Text("Existing tools — voice mode me bolo ya Chat me type karo:", color = c.textSecondary, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                tools.forEach { (toolName, desc) ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = c.accentSecondary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(toolName, color = c.lagoon, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(desc, color = c.textSecondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onOpenVoice) { Text("Voice se use karo", color = c.accent) } },
+        dismissButton = { TextButton(onClick = onOpenChat) { Text("Chat kholo", color = c.textSecondary) } }
+    )
 }
 
 @Composable
@@ -241,3 +676,5 @@ private fun greetingForHour(): String {
         else -> "Good night"
     }
 }
+
+// (Unused by the redesigned home; kept intentionally out of the hot path.)
