@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicInteger
 object EchoGuard {
 
     private const val TAG = "EchoGuard"
-    const val ECHO_TAIL_MS: Long = 450L
+    // Short tail: AEC is attached on the mic, so we only need a small guard to avoid self-hear.
+    const val ECHO_TAIL_MS: Long = 250L
     private const val WATCHDOG_MS: Long = 60_000L
 
     private val handler = Handler(Looper.getMainLooper())

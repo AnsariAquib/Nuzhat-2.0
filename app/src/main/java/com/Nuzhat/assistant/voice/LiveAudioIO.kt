@@ -9,6 +9,9 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
@@ -27,7 +30,8 @@ class LiveAudioIO(
         private const val CHANNEL_IN = AudioFormat.CHANNEL_IN_MONO
         private const val CHANNEL_OUT = AudioFormat.CHANNEL_OUT_MONO
         private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
-        private const val CHUNK_BYTES = 2048
+        // 32ms chunks @16kHz/16bit mono = lower uplink latency.
+        private const val CHUNK_BYTES = 1024
     }
 
     @Volatile private var running = false
@@ -40,6 +44,11 @@ class LiveAudioIO(
     private var agc: AutomaticGainControl? = null
 
     @Volatile private var volume: Float = 1.0f
+
+    // Playback runs off the WebSocket thread so AudioTrack.write never blocks message handling.
+    private val playQueue = LinkedBlockingQueue<ByteArray>(200)
+    private val playbackRunning = AtomicBoolean(false)
+    private var playbackThread: Thread? = null
 
     fun setVolume(value: Float) {
         volume = value.coerceIn(0f, 1f)
@@ -93,7 +102,8 @@ class LiveAudioIO(
     private fun ensureTrack(): AudioTrack? {
         audioTrack?.let { return it }
         val minBuf = AudioTrack.getMinBufferSize(SPEAKER_SAMPLE_RATE, CHANNEL_OUT, ENCODING)
-        val bufferSize = maxOf(minBuf * 4, CHUNK_BYTES * 4)
+        // 2x min buffer: low latency but resilient to jitter.
+        val bufferSize = maxOf(minBuf * 2, CHUNK_BYTES * 4)
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -119,15 +129,33 @@ class LiveAudioIO(
         return track
     }
 
-    /** Play a PCM16 chunk and return its RMS amplitude (0..1). */
+    private fun ensurePlaybackThread() {
+        if (playbackRunning.get()) return
+        playbackRunning.set(true)
+        playbackThread = Thread({
+            while (playbackRunning.get()) {
+                val chunk = try { playQueue.poll(200, TimeUnit.MILLISECONDS) } catch (_: Exception) { null }
+                if (chunk == null) continue
+                val track = ensureTrack() ?: continue
+                try { track.write(chunk, 0, chunk.size) } catch (_: Exception) {}
+            }
+        }, "nuzhat-play").also { it.isDaemon = true; it.start() }
+    }
+
+    /** Play a PCM16 chunk and return its RMS amplitude (0..1). Non-blocking for the caller. */
     fun playChunk(bytes: ByteArray): Float {
-        val track = ensureTrack() ?: return 0f
-        try { track.write(bytes, 0, bytes.size) } catch (_: Exception) {}
+        ensurePlaybackThread()
+        if (!playQueue.offer(bytes)) {
+            // drop oldest to make room for newest (keeps latency bounded)
+            playQueue.poll()
+            playQueue.offer(bytes)
+        }
         return rms(bytes)
     }
 
     /** Barge-in: drop queued audio so the user can interrupt. */
     fun flushPlayback() {
+        playQueue.clear()
         val track = audioTrack ?: return
         try {
             track.pause()
@@ -154,6 +182,10 @@ class LiveAudioIO(
 
     fun release() {
         stopMic()
+        playbackRunning.set(false)
+        playQueue.clear()
+        try { playbackThread?.join(300) } catch (_: Exception) {}
+        playbackThread = null
         val track = audioTrack ?: return
         audioTrack = null
         try { track.pause() } catch (_: Exception) {}

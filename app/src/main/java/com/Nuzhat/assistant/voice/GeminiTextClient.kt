@@ -36,16 +36,22 @@ object GeminiTextClient {
         .build()
 
     @Volatile private var cachedModel: String? = null
+    private const val DEFAULT_MODEL = "gemini-2.0-flash"
 
     private fun apiBase() = "https://generativelanguage.googleapis.com/v1beta"
 
+    /**
+     * Fast path: return cached model, else default immediately.
+     * Model listing is avoided on the hot path to keep replies snappy.
+     */
     suspend fun resolveModel(apiKey: String): String = withContext(Dispatchers.IO) {
         cachedModel?.let { return@withContext it }
-        val req = Request.Builder()
-            .url("${apiBase()}/models?key=$apiKey")
-            .get()
-            .build()
+        // Try to resolve, but don't fail slow — fall back to a known fast model.
         val name = try {
+            val req = Request.Builder()
+                .url("${apiBase()}/models?key=$apiKey")
+                .get()
+                .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
@@ -56,7 +62,7 @@ object GeminiTextClient {
         } catch (_: Exception) {
             null
         }
-        val chosen = name ?: "gemini-2.0-flash"
+        val chosen = name ?: DEFAULT_MODEL
         cachedModel = chosen
         chosen
     }
@@ -86,7 +92,8 @@ object GeminiTextClient {
         if (apiKey.isBlank()) return@withContext ChatReplyResult.Error("Add your Gemini API key in Settings.")
         if (history.isEmpty()) return@withContext ChatReplyResult.Error("Nothing to send.")
 
-        val model = resolveModel(apiKey)
+        // Fast path: use default immediately to avoid an extra model-list round trip.
+        val model = cachedModel ?: DEFAULT_MODEL.also { cachedModel = DEFAULT_MODEL }
         val contents = JSONArray()
         for (turn in history) {
             contents.put(JSONObject().apply {

@@ -30,6 +30,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -53,6 +55,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -279,6 +283,7 @@ fun SettingsScreen(appState: NovaAppState, nav: NavHostController) {
     val c = NovaThemeTokens.colors
     val ctx = LocalContext.current
     var apiKey by remember { mutableStateOf(ApiKeyStore.getKey(ctx).orEmpty()) }
+    var showKey by remember { mutableStateOf(false) }
     var userName by remember { mutableStateOf(appState.userName) }
     var assistantName by remember { mutableStateOf(appState.assistantName) }
     val name = appState.assistantName.ifBlank { AssistantBrand.NAME }
@@ -292,12 +297,22 @@ fun SettingsScreen(appState: NovaAppState, nav: NavHostController) {
             value = apiKey, onValueChange = { apiKey = it },
             modifier = Modifier.fillMaxWidth(),
             placeholder = { Text("Paste your Gemini API key") },
-            singleLine = true, shape = RoundedCornerShape(14.dp)
+            singleLine = true, shape = RoundedCornerShape(14.dp),
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showKey = !showKey }) {
+                    Icon(
+                        imageVector = if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                        contentDescription = if (showKey) "Hide key" else "Show key",
+                        tint = c.textSecondary
+                    )
+                }
+            }
         )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PillButton("Save key", primary = true) { ApiKeyStore.saveKey(ctx, apiKey) }
-            PillButton("Clear", primary = false) { ApiKeyStore.clear(ctx); apiKey = "" }
+            PillButton("Save key", primary = true) { ApiKeyStore.saveKey(ctx, apiKey); showKey = false }
+            PillButton("Clear", primary = false) { ApiKeyStore.clear(ctx); apiKey = ""; showKey = false }
         }
 
         Spacer(Modifier.height(20.dp))
