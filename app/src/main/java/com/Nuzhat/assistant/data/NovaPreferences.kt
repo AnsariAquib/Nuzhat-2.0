@@ -25,6 +25,7 @@ object NovaPreferences {
         const val VOICE_VOLUME = "voice_volume"
         const val ASSISTANT_NAME = "assistant_name"
         const val CONVERSATIONS = "conversations"
+        const val AVATAR_PATH = "avatar_path"
     }
 
     private const val PREFS_NAME = "nova_prefs"

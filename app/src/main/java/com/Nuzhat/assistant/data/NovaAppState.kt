@@ -98,6 +98,17 @@ class NovaAppState(context: Context) {
     var conversations by mutableStateOf(loadConversations(appContext))
         private set
 
+    /** Local file path of the user-chosen hero avatar image ("" = none, show the orb). */
+    var avatarPath by mutableStateOf(
+        NovaPreferences.getString(appContext, NovaPreferences.Keys.AVATAR_PATH, "")
+    )
+        private set
+
+    fun applyAvatarPath(value: String) {
+        avatarPath = value
+        NovaPreferences.putString(appContext, NovaPreferences.Keys.AVATAR_PATH, value)
+    }
+
     fun applyThemeMode(value: ThemeMode) {
         themeMode = value
         NovaPreferences.putString(appContext, NovaPreferences.Keys.THEME_MODE, value.name)

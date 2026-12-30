@@ -3,8 +3,12 @@ package com.Nuzhat.assistant.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.BatteryManager
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -13,6 +17,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -49,6 +54,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
@@ -76,9 +82,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -108,7 +117,10 @@ import com.Nuzhat.assistant.voice.NuzhatToolCatalog
 import com.Nuzhat.assistant.voice.VoiceForegroundService
 import com.Nuzhat.assistant.voice.VoiceSessionManager
 import com.Nuzhat.assistant.ui.orb.NovaOrbState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -280,6 +292,21 @@ fun HomeScreen(appState: NovaAppState, nav: NavHostController) {
         Spacer(Modifier.height(14.dp))
 
         // ---- Hero: greeting bubble, powered badge, glowing avatar ----
+        val scope = rememberCoroutineScope()
+        val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { saveAvatar(ctx, uri) }
+                    if (saved != null) appState.applyAvatarPath(saved)
+                }
+            }
+        }
+        var avatarBmp by remember { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(appState.avatarPath) {
+            val path = appState.avatarPath
+            avatarBmp = if (path.isBlank()) null else withContext(Dispatchers.IO) { decodeAvatar(path) }
+        }
+
         Box(modifier = Modifier.fillMaxWidth().height(320.dp)) {
             Box(
                 modifier = Modifier
@@ -289,16 +316,55 @@ fun HomeScreen(appState: NovaAppState, nav: NavHostController) {
                     .height(56.dp)
                     .background(Brush.radialGradient(listOf(c.accent.copy(alpha = 0.55f), Color.Transparent)), CircleShape)
             )
-            NovaOrb(
-                state = state,
-                size = 210.dp,
-                amplitude = amp,
-                name = name,
+            val heroAvatar = avatarBmp
+            if (heroAvatar != null) {
+                Image(
+                    bitmap = heroAvatar,
+                    contentDescription = "Assistant avatar",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 40.dp)
+                        .height(264.dp)
+                        .clickable { go(NavRoutes.VOICE) }
+                )
+                // Live status orb stays visible as a small badge over the platform.
+                NovaOrb(
+                    state = state,
+                    size = 60.dp,
+                    amplitude = amp,
+                    name = name,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                )
+            } else {
+                NovaOrb(
+                    state = state,
+                    size = 210.dp,
+                    amplitude = amp,
+                    name = name,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 44.dp)
+                        .clickable { go(NavRoutes.VOICE) }
+                )
+            }
+
+            // Change avatar (gallery picker).
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 44.dp)
-                    .clickable { go(NavRoutes.VOICE) }
-            )
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 2.dp, bottom = 4.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(c.surfaceGlass)
+                    .border(1.dp, c.surfaceBorder, CircleShape)
+                    .clickable { avatarPicker.launch("image/*") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.PhotoCamera, contentDescription = "Change avatar", tint = c.textPrimary, modifier = Modifier.size(18.dp))
+            }
 
             val bubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp)
             Box(
@@ -343,12 +409,18 @@ fun HomeScreen(appState: NovaAppState, nav: NavHostController) {
         // ---- Main feature cards ----
         Spacer(Modifier.height(14.dp))
         val features = listOf(
-            FeatureItem("Chat with AI", Icons.Filled.ChatBubble, available = true) { go(NavRoutes.CHAT) },
-            FeatureItem("Create Image", Icons.Filled.Image, available = false, onClick = notAvailable),
-            FeatureItem("Voice Assistant", Icons.Filled.Mic, available = true) { go(NavRoutes.VOICE) },
-            FeatureItem("Translate", Icons.Filled.Translate, available = false, onClick = notAvailable),
-            FeatureItem("Get Tips", Icons.Filled.Lightbulb, available = false, onClick = notAvailable),
-            FeatureItem("More Tools", Icons.Filled.Apps, available = true) { showTools = true },
+            FeatureItem("Chat with AI", Icons.Filled.ChatBubble, available = true,
+                colors = listOf(Color(0xFF9B5CFF), Color(0xFFC084FC))) { go(NavRoutes.CHAT) },
+            FeatureItem("Create Image", Icons.Filled.Image, available = false,
+                colors = listOf(Color(0xFF22D3EE), Color(0xFF38BDF8)), onClick = notAvailable),
+            FeatureItem("Voice Assistant", Icons.Filled.Mic, available = true,
+                colors = listOf(Color(0xFF4D8BFF), Color(0xFF60A5FA))) { go(NavRoutes.VOICE) },
+            FeatureItem("Translate", Icons.Filled.Translate, available = false,
+                colors = listOf(Color(0xFF8B5CF6), Color(0xFFA78BFA)), onClick = notAvailable),
+            FeatureItem("Get Tips", Icons.Filled.Lightbulb, available = false,
+                colors = listOf(Color(0xFFFBBF24), Color(0xFFF59E0B)), onClick = notAvailable),
+            FeatureItem("More Tools", Icons.Filled.Apps, available = true,
+                colors = listOf(Color(0xFFEC4899), Color(0xFFF472B6))) { showTools = true },
         )
         features.chunked(3).forEach { row ->
             Row(
@@ -441,6 +513,7 @@ private data class FeatureItem(
     val label: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val available: Boolean,
+    val colors: List<Color>,
     val onClick: () -> Unit,
 )
 
@@ -450,12 +523,12 @@ private fun FeatureCard(item: FeatureItem, modifier: Modifier = Modifier) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.95f else 1f, tween(140), label = "cardScale")
-    val edge = if (item.available) c.lagoon else c.textTertiary
-    val edge2 = if (item.available) c.accentSecondary else c.textTertiary
+    val col1 = item.colors.getOrElse(0) { c.lagoon }
+    val col2 = item.colors.getOrElse(1) { c.accentSecondary }
     val edgeAlpha = if (item.available) 0.85f else 0.30f
     val shape = RoundedCornerShape(20.dp)
     val borderBrush = Brush.linearGradient(
-        listOf(edge.copy(alpha = edgeAlpha), edge2.copy(alpha = edgeAlpha))
+        listOf(col1.copy(alpha = edgeAlpha), col2.copy(alpha = edgeAlpha))
     )
     Column(
         modifier = modifier
@@ -481,8 +554,8 @@ private fun FeatureCard(item: FeatureItem, modifier: Modifier = Modifier) {
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            c.accent.copy(alpha = if (item.available) 0.30f else 0.10f),
-                            c.accentSecondary.copy(alpha = if (item.available) 0.30f else 0.10f),
+                            col1.copy(alpha = if (item.available) 0.30f else 0.10f),
+                            col2.copy(alpha = if (item.available) 0.30f else 0.10f),
                         )
                     )
                 )
@@ -492,7 +565,7 @@ private fun FeatureCard(item: FeatureItem, modifier: Modifier = Modifier) {
             Icon(
                 item.icon,
                 contentDescription = item.label,
-                tint = if (item.available) c.lagoon else c.textSecondary,
+                tint = if (item.available) col1 else c.textSecondary,
                 modifier = Modifier.size(24.dp)
             )
         }
@@ -513,8 +586,15 @@ private fun FeatureCard(item: FeatureItem, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun InfoShell(modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun InfoShell(
+    modifier: Modifier = Modifier,
+    accent: List<Color>? = null,
+    onClick: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val c = NovaThemeTokens.colors
+    val a1 = accent?.getOrNull(0) ?: c.lagoon
+    val a2 = accent?.getOrNull(1) ?: c.accentSecondary
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(140), label = "infoScale")
@@ -524,7 +604,7 @@ private fun InfoShell(modifier: Modifier = Modifier, onClick: () -> Unit, conten
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(Brush.verticalGradient(listOf(c.surfaceGlass, c.surface.copy(alpha = 0.55f))))
-            .border(1.5.dp, Brush.linearGradient(listOf(c.lagoon.copy(alpha = 0.55f), c.accentSecondary.copy(alpha = 0.55f))), shape)
+            .border(1.5.dp, Brush.linearGradient(listOf(a1.copy(alpha = 0.55f), a2.copy(alpha = 0.55f))), shape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(12.dp),
         content = content
@@ -534,9 +614,9 @@ private fun InfoShell(modifier: Modifier = Modifier, onClick: () -> Unit, conten
 @Composable
 private fun WeatherCard(modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = NovaThemeTokens.colors
-    InfoShell(modifier = modifier, onClick = onClick) {
+    InfoShell(modifier = modifier, accent = listOf(Color(0xFF38BDF8), Color(0xFF0EA5E9)), onClick = onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Cloud, contentDescription = null, tint = c.textSecondary, modifier = Modifier.size(16.dp))
+            Icon(Icons.Filled.Cloud, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(5.dp))
             Text("Weather", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
@@ -552,9 +632,9 @@ private fun DateCard(modifier: Modifier = Modifier) {
     val today = remember { Date() }
     val dayNum = remember(today) { SimpleDateFormat("dd MMM", Locale.getDefault()).format(today) }
     val dayName = remember(today) { SimpleDateFormat("EEE, yyyy", Locale.getDefault()).format(today) }
-    InfoShell(modifier = modifier, onClick = { }) {
+    InfoShell(modifier = modifier, accent = listOf(Color(0xFFA78BFA), Color(0xFF7C3AED)), onClick = { }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+            Icon(Icons.Filled.CalendarMonth, contentDescription = null, tint = Color(0xFFA78BFA), modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(5.dp))
             Text("Date", color = c.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
@@ -579,7 +659,7 @@ private fun BatteryCard(modifier: Modifier = Modifier) {
             kotlinx.coroutines.delay(15_000L)
         }
     }
-    InfoShell(modifier = modifier, onClick = { }) {
+    InfoShell(modifier = modifier, accent = listOf(Color(0xFF3FE0A0), Color(0xFF22C55E)), onClick = { }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, tint = c.success, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(5.dp))
@@ -674,6 +754,35 @@ private fun greetingForHour(): String {
         h < 17 -> "Good afternoon"
         h < 21 -> "Good evening"
         else -> "Good night"
+    }
+}
+
+/** Decode the chosen avatar at a sane size (max ~1024px) to keep memory low. */
+private fun decodeAvatar(path: String): ImageBitmap? {
+    return try {
+        val f = File(path)
+        if (!f.exists()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (maxDim / (sample * 2) >= 1024) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** Copy the picked image into app storage so access survives reboots. */
+private fun saveAvatar(ctx: Context, uri: Uri): String? {
+    return try {
+        val input = ctx.contentResolver.openInputStream(uri) ?: return null
+        val out = File(ctx.filesDir, "avatar.img")
+        input.use { ins -> out.outputStream().use { dst -> ins.copyTo(dst) } }
+        out.absolutePath
+    } catch (_: Exception) {
+        null
     }
 }
 
