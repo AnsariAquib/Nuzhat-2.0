@@ -23,11 +23,24 @@ import java.util.concurrent.TimeUnit
 class GeminiLiveClient(
     private val apiKey: String,
     private val listener: Listener,
+    private val model: String = MODEL,
 ) {
 
     companion object {
-        /** Keep the Live model name in ONE place. */
-        const val MODEL: String = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+        /**
+         * Ordered candidates, fastest first. gemini-4-live has ~3x faster time-to-first-audio
+         * than the older previews and works on both Free and Paid tier keys; the others are
+         * fallbacks for keys/accounts where the first is unavailable.
+         */
+        val MODEL_CANDIDATES: List<String> = listOf(
+            "models/gemini-4-live",
+            "models/gemini-live-1",
+            "models/gemini-3.8-live",
+            "models/gemini-2.5-flash-native-audio-preview-12-2025",
+        )
+
+        /** Keep the Live model name in ONE place (primary). */
+        const val MODEL: String = "models/gemini-4-live"
 
         private const val WS_BASE =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -44,6 +57,8 @@ class GeminiLiveClient(
         fun onTurnComplete()
         fun onInterrupted()
         fun onError(message: String)
+        /** Server rejected the session (bad model/key/setup) — distinct from transport failures. */
+        fun onServerError(message: String) { onError(message) }
         fun onClosed()
     }
 
@@ -54,12 +69,14 @@ class GeminiLiveClient(
         .build()
 
     @Volatile private var webSocket: WebSocket? = null
+    @Volatile private var setupComplete = false
     private val dedup = ToolCallDeduplicator()
 
     val isConnected: Boolean get() = webSocket != null
 
     fun connect(systemInstruction: String, voiceName: String = "Aoede") {
         dedup.clear()
+        setupComplete = false
         val request = Request.Builder().url(wsUrl(apiKey)).build()
         webSocket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -81,20 +98,32 @@ class GeminiLiveClient(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 this@GeminiLiveClient.webSocket = null
-                if (code == 1000) listener.onClosed() else listener.onError("closed:$code")
+                if (code == 1000) {
+                    listener.onClosed()
+                } else if (!setupComplete) {
+                    listener.onServerError("closed:$code ${reason.orEmpty()}".trim())
+                } else {
+                    listener.onError("closed:$code")
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 this@GeminiLiveClient.webSocket = null
                 val msg = (t.message ?: "connection failed").take(200)
-                listener.onError(msg)
+                if (response != null && !setupComplete) {
+                    // Rejected during handshake/setup (e.g. model not allowed for this key).
+                    val body = try { response.peekBody(2000).string() } catch (_: Exception) { "" }
+                    listener.onServerError("$msg ${response.code} $body".trim().take(300))
+                } else {
+                    listener.onError(msg)
+                }
             }
         })
     }
 
     private fun sendSetup(ws: WebSocket, systemInstruction: String, voiceName: String) {
         val setup = JSONObject().apply {
-            put("model", MODEL)
+            put("model", model)
             put("generationConfig", JSONObject().apply {
                 put("responseModalities", JSONArray().put("AUDIO"))
                 put("speechConfig", JSONObject().apply {
@@ -162,8 +191,17 @@ class GeminiLiveClient(
     private fun handleMessage(text: String) {
         val root = try { JSONObject(text) } catch (_: Exception) { return }
 
+        // Server-side error frame (bad model, bad key, invalid setup...).
+        val err = root.optJSONObject("error")
+        if (err != null) {
+            val msg = err.optString("message", "").ifBlank { err.toString() }
+            listener.onError(msg.take(300))
+            return
+        }
+
         // Setup complete.
         if (root.has("setupComplete")) {
+            setupComplete = true
             listener.onSetupComplete()
             // don't return: (unlikely) other fields could co-exist
         }

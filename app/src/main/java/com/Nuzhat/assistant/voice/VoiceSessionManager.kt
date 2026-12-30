@@ -66,6 +66,9 @@ object VoiceSessionManager {
     private var reconnectJob: Job? = null
     private var playbackEndJob: Job? = null
     private var reconnectCount = 0
+    // Live model fallback: index into GeminiLiveClient.MODEL_CANDIDATES (sticky once connected).
+    private var modelIndex = 0
+    @Volatile private var setupDone = false
 
     private val memory = ConversationMemory()
 
@@ -131,6 +134,7 @@ object VoiceSessionManager {
             // Tear down previous client.
             client?.disconnect(); client = null
             micStarted = false
+            setupDone = false
             _state.value = NovaOrbState.CONNECTING
             _statusText.value = if (isResuming) "Reconnecting..." else "Connecting..."
 
@@ -156,9 +160,13 @@ object VoiceSessionManager {
                 assistantName = assistantName,
             )
 
-            val newClient = GeminiLiveClient(key, object : GeminiLiveClient.Listener {
+            var modelAdvanced = false
+            val newClient = GeminiLiveClient(
+                key,
+                object : GeminiLiveClient.Listener {
                 override fun onSetupComplete() {
                     if (epoch != sessionEpoch.get()) return
+                    setupDone = true
                     reconnectCount = 0
                     _state.value = NovaOrbState.LISTENING
                     _statusText.value = "Listening..."
@@ -203,11 +211,28 @@ object VoiceSessionManager {
                     if (_isActive.value) scheduleReconnect("error")
                 }
 
+                override fun onServerError(message: String) {
+                    if (epoch != sessionEpoch.get()) return
+                    // Model/setup rejected before we ever connected: try the next candidate.
+                    if (!setupDone && !modelAdvanced &&
+                        modelIndex < GeminiLiveClient.MODEL_CANDIDATES.lastIndex
+                    ) {
+                        modelAdvanced = true
+                        modelIndex += 1
+                        Log.w(TAG, "live model rejected ($message); trying ${GeminiLiveClient.MODEL_CANDIDATES[modelIndex]}")
+                        scope.launch { connectSession(isResuming = true) }
+                        return
+                    }
+                    if (_isActive.value) scheduleReconnect("server_error")
+                }
+
                 override fun onClosed() {
                     if (epoch != sessionEpoch.get()) return
                     if (_isActive.value) scheduleReconnect("closed")
                 }
-            })
+            },
+                GeminiLiveClient.MODEL_CANDIDATES[modelIndex]
+            )
 
             client = newClient
             try {
