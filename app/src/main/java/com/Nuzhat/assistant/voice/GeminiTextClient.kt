@@ -36,7 +36,7 @@ object GeminiTextClient {
         .build()
 
     @Volatile private var cachedModel: String? = null
-    private const val DEFAULT_MODEL = "gemini-2.0-flash"
+    private const val DEFAULT_MODEL = "gemini-3.8-flash"
 
     private fun apiBase() = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -84,6 +84,55 @@ object GeminiTextClient {
         return firstGen
     }
 
+    /** Extracts all suggested model names from a "no longer available" error message. */
+    private fun suggestedModels(message: String): List<String> {
+        return Regex("""models/([A-Za-z0-9][A-Za-z0-9._-]*)""")
+            .findAll(message)
+            .map { it.groupValues[1] }
+            .distinct()
+            .toList()
+    }
+
+    private fun generateOnce(
+        apiKey: String,
+        model: String,
+        body: JSONObject,
+    ): Pair<ChatReplyResult, String?> {
+        // Returns (result, errorMessageIfRetired) — error message lets caller retry on a new model.
+        val req = Request.Builder()
+            .url("${apiBase()}/models/$model:generateContent?key=$apiKey")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+        return try {
+            http.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val reason = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }
+                        .getOrNull() ?: "Gemini error (${resp.code})."
+                    return Pair(ChatReplyResult.Error(reason.take(160)), reason)
+                }
+                val root = JSONObject(raw)
+                val text = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text", "")
+                    ?.trim()
+                    .orEmpty()
+                if (text.isBlank()) {
+                    Pair(ChatReplyResult.Error("Gemini returned an empty reply."), null)
+                } else {
+                    Pair(ChatReplyResult.Success(text), null)
+                }
+            }
+        } catch (_: java.io.IOException) {
+            Pair(ChatReplyResult.Error("Couldn't reach Gemini. Check your internet and try again."), null)
+        } catch (_: Exception) {
+            Pair(ChatReplyResult.Error("Something went wrong while talking to Gemini."), null)
+        }
+    }
+
     suspend fun reply(
         apiKey: String,
         systemInstruction: String,
@@ -93,7 +142,7 @@ object GeminiTextClient {
         if (history.isEmpty()) return@withContext ChatReplyResult.Error("Nothing to send.")
 
         // Fast path: use default immediately to avoid an extra model-list round trip.
-        val model = cachedModel ?: DEFAULT_MODEL.also { cachedModel = DEFAULT_MODEL }
+        var model = cachedModel ?: DEFAULT_MODEL.also { cachedModel = DEFAULT_MODEL }
         val contents = JSONArray()
         for (turn in history) {
             contents.put(JSONObject().apply {
@@ -111,37 +160,24 @@ object GeminiTextClient {
                 put("maxOutputTokens", 1024)
             })
         }
-        val req = Request.Builder()
-            .url("${apiBase()}/models/$model:generateContent?key=$apiKey")
-            .post(body.toString().toRequestBody(JSON))
-            .build()
-        try {
-            http.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val reason = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
-                    return@withContext ChatReplyResult.Error(reason?.take(160) ?: "Gemini error (${resp.code}).")
-                }
-                val root = JSONObject(raw)
-                val text = root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text", "")
-                    ?.trim()
-                    .orEmpty()
-                if (text.isBlank()) {
-                    ChatReplyResult.Error("Gemini returned an empty reply.")
-                } else {
-                    ChatReplyResult.Success(text)
-                }
+
+        val (first, errMsg) = generateOnce(apiKey, model, body)
+
+        // Auto-recovery: if the model was retired, parse Google's suggested model and retry once.
+        if (first is ChatReplyResult.Error && errMsg != null &&
+            (errMsg.contains("no longer available", ignoreCase = true) ||
+                errMsg.contains("not found", ignoreCase = true) ||
+                errMsg.contains("has been retired", ignoreCase = true))
+        ) {
+            val suggested = suggestedModels(errMsg).firstOrNull { it != model }
+            if (suggested != null) {
+                model = suggested
+                cachedModel = suggested
+                val (second, _) = generateOnce(apiKey, model, body)
+                return@withContext second
             }
-        } catch (_: java.io.IOException) {
-            ChatReplyResult.Error("Couldn't reach Gemini. Check your internet and try again.")
-        } catch (_: Exception) {
-            ChatReplyResult.Error("Something went wrong while talking to Gemini.")
         }
+        first
     }
 }
 
