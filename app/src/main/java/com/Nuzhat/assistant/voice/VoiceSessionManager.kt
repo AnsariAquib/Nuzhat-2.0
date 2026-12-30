@@ -216,6 +216,11 @@ object VoiceSessionManager {
 
                 override fun onInterrupted() {
                     if (epoch != sessionEpoch.get()) return
+                    if (!bargeInTriggered) {
+                        // Diagnostic: server stopped itself without our VAD firing —
+                        // almost always TTS echo on the uplink (see forwardMic gate).
+                        Log.w(TAG, "server interrupted turn without local VAD (likely echo)")
+                    }
                     clearModelAudioDrop()
                     audio?.flushPlayback()
                     endPlaybackTurn()
@@ -269,8 +274,16 @@ object VoiceSessionManager {
     private fun forwardMic(chunk: ByteArray) {
         if (!_isActive.value) return
         if (_muted.value) return
-        // Barge-in: watch the mic for user speech while the assistant is talking.
-        runBargeInVad(chunk)
+        val rms = vad.rms(chunk)
+        // Barge-in VAD sees every chunk, even when the uplink below is gated.
+        runBargeInVad(rms)
+        // During TTS, echo-only audio must not reach the server: its own voice would
+        // look like user speech and make the model interrupt itself mid-sentence.
+        if (EchoGuard.isAssistantSpeaking()) {
+            val now = System.currentTimeMillis()
+            if (vad.inEchoGuard(now)) return // first ~300ms: pure echo transient
+            if (rms < vad.gate(audio?.hasEchoCanceller == true)) return
+        }
         try { client?.sendAudio(chunk) } catch (_: Exception) {}
     }
 
@@ -280,17 +293,17 @@ object VoiceSessionManager {
 
     /**
      * Client-side VAD on the mic stream while TTS is playing. Sustained voiced
-     * audio (~180ms, inside the 150-250ms window) means the user is talking over
-     * the assistant — abort the reply immediately. Runs on the mic capture thread.
+     * audio (~180ms above the echo gate) means the user is talking over the
+     * assistant — abort the reply immediately. Runs on the mic capture thread.
      */
-    private fun runBargeInVad(chunk: ByteArray) {
+    private fun runBargeInVad(rms: Float) {
         if (droppingModelAudio) {
             vad.reset()
             return
         }
         val speaking = EchoGuard.isAssistantSpeaking()
         val hasAec = audio?.hasEchoCanceller == true
-        if (vad.onChunk(vad.rms(chunk), System.currentTimeMillis(), speaking, hasAec)) {
+        if (vad.onChunk(rms, System.currentTimeMillis(), speaking, hasAec)) {
             triggerBargeIn()
         }
     }

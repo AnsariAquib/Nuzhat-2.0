@@ -49,8 +49,9 @@ class LiveAudioIO(
     @Volatile private var volume: Float = 1.0f
 
     // Playback runs off the WebSocket thread so AudioTrack.write never blocks message handling.
-    // Small queue (~1s of audio): barge-in clears it instantly, keeping stop/restart lag low.
-    private val playQueue = LinkedBlockingQueue<ByteArray>(32)
+    // Deep enough for the server's bursty sends (drop-oldest stays a last resort so a
+    // backlog can never turn into seconds of delay); barge-in clears it instantly anyway.
+    private val playQueue = LinkedBlockingQueue<ByteArray>(96)
     private val playbackRunning = AtomicBoolean(false)
     private var playbackThread: Thread? = null
     // Bumped on every flush; a playback slice stops as soon as the generation moves on,

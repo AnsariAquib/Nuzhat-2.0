@@ -54,22 +54,53 @@ class BargeInVadTest {
     }
 
     @Test
-    fun echoTransientWindowIsSkipped() {
+    fun loudEchoRaisesGateButRealSpeechStillTriggers() {
+        // Arm + loud TTS echo during the guard window (the floor learns it).
         vad.onChunk(0.01f, 0L, assistantSpeaking = true, hasAec = true)
-        // Loud audio inside the first 300ms (speaker echo) must not count.
         for (i in 0 until 8) {
-            assertFalse(vad.onChunk(0.5f, 10L + i * 32L, assistantSpeaking = true, hasAec = true))
+            vad.onChunk(0.5f, 10L + i * 32L, assistantSpeaking = true, hasAec = true)
         }
-        // After the guard, real speech counts normally.
         vad.onChunk(0.01f, 320L, assistantSpeaking = true, hasAec = true)
+        // Post-guard audio above the old absolute threshold but below echo*1.5:
+        // it is echo, so it must NOT count toward barge-in.
+        for (i in 0 until 10) {
+            assertFalse(
+                "audio at echo level must not count",
+                vad.onChunk(0.20f, 352L + i * 32L, assistantSpeaking = true, hasAec = true)
+            )
+        }
+        // Speech clearly above the learned echo level still triggers.
         var triggered = false
-        for (i in 0 until 6) {
-            if (vad.onChunk(0.20f, 352L + i * 32L, assistantSpeaking = true, hasAec = true)) {
+        for (i in 0 until 8) {
+            if (vad.onChunk(0.9f, 700L + i * 32L, assistantSpeaking = true, hasAec = true)) {
                 triggered = true
                 break
             }
         }
         assertTrue(triggered)
+    }
+
+    @Test
+    fun gateTracksEchoFloorAndIsUsableForUplink() {
+        // Quiet playback -> gate stays at the absolute threshold (0.08).
+        vad.onChunk(0.01f, 0L, assistantSpeaking = true, hasAec = true)
+        vad.onChunk(0.01f, 320L, assistantSpeaking = true, hasAec = true)
+        assertEquals(0.08f, vad.gate(hasAec = true), 0.001f)
+        // Loud echo -> gate rises to echo*1.5 so the uplink can drop it.
+        vad.reset()
+        vad.onChunk(0.01f, 0L, assistantSpeaking = true, hasAec = true)
+        for (i in 0 until 8) vad.onChunk(0.4f, 10L + i * 32L, assistantSpeaking = true, hasAec = true)
+        val gate = vad.gate(hasAec = true)
+        assertTrue("gate must exceed the echo level, was $gate", gate > 0.4f)
+        // Without AEC the absolute floor is higher (0.14).
+        vad.reset()
+        vad.onChunk(0.01f, 0L, assistantSpeaking = true, hasAec = false)
+        vad.onChunk(0.01f, 320L, assistantSpeaking = true, hasAec = false)
+        assertEquals(0.14f, vad.gate(hasAec = false), 0.001f)
+        // Outside playback the gate reports the plain threshold (floor reset).
+        vad.reset()
+        assertEquals(0.08f, vad.gate(hasAec = true), 0.001f)
+        assertFalse(vad.inEchoGuard(System.currentTimeMillis()))
     }
 
     @Test
