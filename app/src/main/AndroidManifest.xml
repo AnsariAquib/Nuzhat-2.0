@@ -16,6 +16,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Nuzhat">
 
+        <service
+            android:name=".voice.VoiceForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
